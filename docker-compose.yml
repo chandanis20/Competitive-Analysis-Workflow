@@ -1,0 +1,127 @@
+# Without this, Compose names the project after the directory it sits in, which
+# leaks a local folder name into container and volume names.
+name: competitive-analysis
+
+# Every ${VAR} below is read from .env, which Compose loads automatically from
+# this directory. The :-defaults keep `docker compose up` working on a fresh
+# clone before .env exists; set the values in .env to change them.
+#
+# .env describes the HOST (127.0.0.1:5433, n8n Cloud, the public tunnel). A
+# container reaches its neighbours by SERVICE NAME on their own ports instead,
+# so the three settings where those two views disagree are rebuilt here from the
+# same .env values rather than taken from .env directly.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    # Dev-only defaults. They are not a secret: the container is bound to
+    # loopback and holds nothing but test data. Anything real belongs in .env.
+    # Changing these after the first `up` does NOT re-initialise the database —
+    # Postgres only reads them on an empty data directory, so the old user and
+    # password keep working until the postgres-data volume is removed.
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-competitive_analysis_db}
+    # 5433 on the host, not 5432. A locally installed PostgreSQL commonly already
+    # owns 5432, and that collision surfaces as a confusing bind error at `up`.
+    # Inside the compose network the api still reaches it on the normal 5432.
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app_user} -d ${POSTGRES_DB:-competitive_analysis_db}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build: .
+    # Loopback only: this publishes an API holding real auth secrets, and binding
+    # every interface puts it on the local network. Override the port in .env when
+    # something else already owns it.
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+    # Everything the app needs — JWT secret, Google OAuth, encryption keys.
+    env_file:
+      - .env
+    # These three override env_file, which Compose applies first. Each one differs
+    # between host and container, so .env cannot serve both.
+    environment:
+      # Same credentials as the postgres service above, reached by service name.
+      # .env points at 127.0.0.1:5433, which inside the container is the container.
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD:-app_pass}@postgres:5432/${POSTGRES_DB:-competitive_analysis_db}
+      # Defaults to the n8n in this file. Set COMPOSE_N8N_WEBHOOK_URL in .env to
+      # point the containerised api at n8n Cloud instead.
+      N8N_WEBHOOK_URL: ${COMPOSE_N8N_WEBHOOK_URL:-http://n8n:5678/webhook/competitive-analysis}
+      # The base n8n builds its callback from, so it has to be an address n8n can
+      # reach. In-network that is http://api:8000; from n8n Cloud it must be a
+      # public hostname, which is what .env's own PUBLIC_API_BASE_URL holds.
+      PUBLIC_API_BASE_URL: ${COMPOSE_PUBLIC_API_BASE_URL:-http://api:8000}
+    # Alembic owns the schema, and main.py now refuses to start without it, so the
+    # migration has to run before uvicorn. service_healthy below guarantees
+    # Postgres is accepting connections by the time this fires.
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 512m
+    volumes:
+      - ./logs:/app/logs
+
+  n8n:
+    image: n8nio/n8n:latest
+    ports:
+      - "127.0.0.1:${N8N_HOST_PORT:-5678}:5678"
+    # Replaces the image's `tini -- /docker-entrypoint.sh`, which can only ever
+    # run `n8n <args>` and so leaves no room for an import step. The script
+    # re-does the custom-certificate handling that entrypoint provided, then
+    # execs n8n, so tini still reaps as PID 1. Invoked through `sh` because a
+    # Windows bind mount does not reliably carry the exec bit.
+    entrypoint: ["tini", "--", "sh", "/workflows/entrypoint.sh"]
+    environment:
+      N8N_SECURE_COOKIE: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      # Space-separated npm packages the entrypoint installs into the n8n-data
+      # volume before n8n starts. The workflow's "Search" node comes from the
+      # Brave package, so without it that node is unrecognised and the workflow
+      # cannot be activated. Set to an empty string in .env to skip.
+      N8N_EXTRA_NODES: ${N8N_EXTRA_NODES-@brave/n8n-nodes-brave-search}
+      # Required for n8n to load anything out of ~/.n8n/nodes.
+      N8N_COMMUNITY_PACKAGES_ENABLED: "true"
+      # The workflow's API keys. The entrypoint turns these into n8n credentials
+      # with the fixed ids the workflow refers to. Empty is allowed and still
+      # creates the credential, which is what lets the workflow activate — the
+      # node then fails at request time instead of blocking the whole webhook.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      BRAVE_API_KEY: ${BRAVE_API_KEY:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      # Credentials are encrypted with this key. Without it n8n generates one on
+      # first boot and writes it into the volume, so deleting the volume makes
+      # every saved credential undecryptable. Pinning it keeps `up` reproducible.
+      # Dev-only default; override in .env for anything that matters.
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-dev-only-n8n-encryption-key-change-me}
+      # Read by the workflow's Code nodes. Empty is allowed, because the workflow
+      # authenticates with the token below rather than by signing: a Code node has
+      # no crypto module, so it cannot HMAC the outgoing body.
+      CALLBACK_SECRET: ${N8N_CALLBACK_SECRET:-}
+      # Becomes the "Backend Callback Token" Header Auth credential, which the
+      # Send Callback node presents as X-Callback-Token. Without it the backend
+      # refuses the callback with 401 and every run ends stuck in `running`
+      # until the stale sweep fails it.
+      N8N_CALLBACK_TOKEN: ${N8N_CALLBACK_TOKEN:-}
+      CALLBACK_URL: ${COMPOSE_PUBLIC_API_BASE_URL:-http://api:8000}/api/webhook/n8n-callback
+    volumes:
+      - n8n-data:/home/node/.n8n
+      # Read-only: the container imports the workflow, it never writes it back.
+      # Re-export from the n8n UI to update the file.
+      - ./n8n:/workflows:ro
+
+volumes:
+  postgres-data:
+  n8n-data:

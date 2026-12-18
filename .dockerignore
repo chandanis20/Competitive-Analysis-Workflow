@@ -1,0 +1,45 @@
+# Mirrors .gitignore for the secrets block. Without this, a credential
+# that git never saw still ships inside an image layer.
+.env
+.env.*
+!.env.example
+
+client_secret*.json
+*credentials*.json
+*service-account*.json
+*.pem
+*.key
+*.p12
+
+secrets/
+
+# VCS
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local data & logs
+logs/
+*.log
+postgres-data/
+n8n-data/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Docs & scratch — not needed in the image
+*.md
+competitive-analysis-system.html

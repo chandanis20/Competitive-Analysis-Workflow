@@ -1,0 +1,72 @@
+# ---------------------------------------------------------------
+# Secrets — never commit. Keep this block first so it is obvious.
+# ---------------------------------------------------------------
+.env
+.env.*
+!.env.example
+
+client_secret*.json
+*credentials*.json
+*service-account*.json
+*.pem
+*.key
+*.p12
+
+secrets/*
+!secrets/.gitkeep
+
+# ---------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtualenvs
+.venv/
+venv/
+env/
+ENV/
+
+# ---------------------------------------------------------------
+# Testing / tooling
+# ---------------------------------------------------------------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# ---------------------------------------------------------------
+# Local data, logs & the local demo page
+# ---------------------------------------------------------------
+logs/
+*.log
+log/
+
+# The browser page used to exercise the API by hand. Local only: the
+# README documents curl against the container, and app.main falls back
+# to redirecting / at /docs when this folder is absent.
+ui/
+*.sqlite3
+*.db
+*.db.backup
+postgres-data/
+n8n-data/
+
+# ---------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
